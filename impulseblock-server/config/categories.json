@@ -1,0 +1,46 @@
+{
+  "_comment": "מיפוי קטגוריות ל-Control D. filters = Native filters, services = מזהי שירותים (לבדוק בחשבון: GET /services/categories), domains = חוקים מותאמים אישית. mdm = שינוי שדורש עדכון ידני בפרופיל ה-MDM.",
+  "gambling": {
+    "name": "הימורים ואתרי מראה",
+    "filters": ["gambling"],
+    "services": [],
+    "domains": []
+  },
+  "trading": {
+    "name": "מסחר ממונף וקריפטו",
+    "filters": [],
+    "services": ["binance", "coinbase", "bybit", "kraken", "etoro", "plus500", "tradingview"],
+    "domains": ["binance.com", "bybit.com", "okx.com", "kucoin.com", "kraken.com", "coinbase.com", "etoro.com", "plus500.com", "plus500.co.il", "iqoption.com", "xm.com", "bitstamp.net", "mexc.com", "bitget.com", "gate.io"]
+  },
+  "shopping": {
+    "name": "שופינג אונליין",
+    "filters": [],
+    "services": ["amazon", "aliexpress", "shein", "temu", "ebay", "wish"],
+    "domains": ["aliexpress.com", "temu.com", "shein.com", "amazon.com", "ebay.com", "next.co.il", "terminalx.com", "asos.com"]
+  },
+  "telegram": {
+    "name": "טלגרם",
+    "filters": [],
+    "services": ["telegram"],
+    "domains": ["telegram.org", "t.me", "telegram.me", "web.telegram.org"]
+  },
+  "adult": {
+    "name": "תוכן למבוגרים",
+    "filters": ["porn_strict"],
+    "services": [],
+    "domains": []
+  },
+  "social": {
+    "name": "רשתות חברתיות",
+    "filters": ["social"],
+    "services": [],
+    "domains": []
+  },
+  "appstore": {
+    "name": "התקנת אפליקציות חדשות",
+    "filters": [],
+    "services": [],
+    "domains": [],
+    "mdm": "חסימת Play Store / App Store בפרופיל ה-MDM"
+  }
+}

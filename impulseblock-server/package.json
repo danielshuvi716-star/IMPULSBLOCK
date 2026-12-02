@@ -1,0 +1,13 @@
+{
+  "name": "impulseblock-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ImpulseBlock — managed blocking service: staff dashboard, server-enforced 48h time-lock, Control D sync",
+  "type": "module",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env --no-warnings=ExperimentalWarning src/server.js",
+    "create-admin": "node --env-file-if-exists=.env --no-warnings=ExperimentalWarning src/cli.js create-admin",
+    "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js"
+  }
+}

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b1a12">
+<title>ImpulseBlock</title>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/app.css">
+<style>
+body{background:linear-gradient(180deg,#0b1a12,#0f1115 45%);min-height:100vh}
+.wrap{max-width:420px;margin:0 auto;padding:calc(24px + env(safe-area-inset-top)) 18px 40px}
+</style>
+</head>
+<body>
+<div class="wrap" id="root"><div class="empty">טוען…</div></div>
+<div id="modalRoot"></div>
+<script>
+const token=location.pathname.split('/').pop();
+let D=null, skew=0, modal=null;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const now=()=>Date.now()+skew;
+function fmtLeft(ms){ if(ms<=0) return '00:00:00'; const s=Math.floor(ms/1000); return [Math.floor(s/3600),Math.floor(s%3600/60),s%60].map(v=>String(v).padStart(2,'0')).join(':'); }
+function toast(m){ document.querySelectorAll('.toast').forEach(x=>x.remove()); const d=document.createElement('div'); d.className='toast'; d.textContent=m; document.body.appendChild(d); setTimeout(()=>d.remove(),3500); }
+async function api(sub='',body){
+  const r=await fetch('/api/c/'+encodeURIComponent(token)+sub,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||'שגיאה'); return j;
+}
+async function load(){
+  try{ D=await api(); skew=D.serverNow-Date.now(); render(); }
+  catch(e){ $('#root').innerHTML=`<div class="card empty">${esc(e.message)}</div>`; }
+}
+const CATN=k=>(D.categories.find(c=>c.k===k)||{n:k}).n;
+function render(){
+  const c=D.client, on=D.categories.filter(x=>c.cats[x.k]?.blocked);
+  const pend=D.requests.filter(r=>r.status==='pending');
+  const days=c.cleanSince?Math.max(0,Math.floor((now()-c.cleanSince)/86400000)):0;
+  $('#root').innerHTML=`
+  <div class="c" style="color:var(--muted);font-size:13px">ImpulseBlock</div>
+  <div class="shield"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></div>
+  <div class="c" style="font-weight:700;color:var(--accent)">ההגנה פעילה</div>
+  <div class="big" style="margin-top:24px">${days}</div><div class="c" style="color:var(--muted)">ימים נקיים</div>
+  <div class="plist">${on.map(x=>`<div><span>${esc(x.n)}</span><span style="color:var(--accent)">חסום</span></div>`).join('')||'<div><span style="color:var(--muted)">אין חסימות פעילות</span></div>'}</div>
+  ${pend.map(r=>{ const cool=now()<r.unlockAt; return `<div class="card" style="padding:12px;margin-top:12px;font-size:14px">
+    <div>בקשה לפתיחת <b>${esc(CATN(r.cat))}</b></div>
+    ${cool?`<div style="color:var(--warn)">זמן צינון: <span class="timer" data-until="${r.unlockAt}">${fmtLeft(r.unlockAt-now())}</span></div>`
+      : r.confirmedAt?'<div style="color:var(--blue)">אישרת. הצוות יבצע את השינוי.</div>'
+      :`<div style="color:var(--blue)">עברו 48 שעות. עדיין רוצה את זה?</div><button class="btn pri sm" style="width:100%;margin-top:8px" data-a="confirm" data-id="${r.id}">כן, אני עדיין רוצה</button>`}
+    <button class="btn sm" style="width:100%;margin-top:8px" data-a="cancel" data-id="${r.id}">ביטלתי, השאירו חסום</button></div>`;}).join('')}
+  <button class="btn pri" style="width:100%;margin-top:20px;padding:12px" data-a="new">בקשת שינוי / פתיחה</button>
+  <div class="c" style="color:var(--muted);font-size:12px;margin-top:8px">כל בקשה עוברת צינון של 48 שעות לפני שאפשר לבצע אותה</div>`;
+}
+function openReq(){
+  const opts=D.categories.filter(x=>D.client.cats[x.k]?.blocked && !D.requests.some(r=>r.status==='pending'&&r.cat===x.k));
+  $('#modalRoot').innerHTML=`<div class="overlay"><div class="modal small"><h2>בקשת פתיחה</h2>
+  ${!opts.length?'<p style="color:var(--muted)">אין כרגע מה לבקש.</p><button class="btn" data-a="close">סגור</button>':`<form id="fReq">
+  <label class="f"><span>מה לפתוח?</span><select name="cat">${opts.map(x=>`<option value="${x.k}">${esc(x.n)}</option>`).join('')}</select></label>
+  <label class="f"><span>למה?</span><textarea name="reason"></textarea></label>
+  <div class="note">הבקשה נכנסת לצינון של 48 שעות. אחרי זה נשאל אותך שוב.</div>
+  <div class="row"><button class="btn pri">שלח</button><button class="btn" type="button" data-a="close">ביטול</button></div></form>`}</div></div>`;
+}
+document.addEventListener('click',async e=>{
+  const t=e.target; if(t.classList?.contains('overlay')){ $('#modalRoot').innerHTML=''; return; }
+  const b=t.closest('[data-a]'); if(!b) return; const a=b.dataset.a;
+  try{
+    if(a==='new') return openReq();
+    if(a==='close'){ $('#modalRoot').innerHTML=''; return; }
+    if(a==='cancel'){ await api(`/requests/${b.dataset.id}/cancel`,{}); toast('בוטל. כל הכבוד.'); }
+    if(a==='confirm'){ await api(`/requests/${b.dataset.id}/confirm`,{}); toast('נרשם. הצוות יחזור אליך.'); }
+  }catch(err){ toast(err.message); }
+  load();
+});
+document.addEventListener('submit',async e=>{
+  e.preventDefault(); const o=Object.fromEntries(new FormData(e.target));
+  try{ await api('/requests',o); $('#modalRoot').innerHTML=''; toast('נשלח. הצינון התחיל.'); }catch(err){ toast(err.message); }
+  load();
+});
+setInterval(()=>{ let flip=false; document.querySelectorAll('.timer[data-until]').forEach(el=>{ const l=+el.dataset.until-now(); el.textContent=fmtLeft(l); if(l<=0) flip=true; }); if(flip) load(); },1000);
+setInterval(()=>{ if(!document.hidden) load(); },30000);
+load();
+</script>
+</body>
+</html>

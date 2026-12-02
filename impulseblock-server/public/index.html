@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ImpulseBlock — מערכת ניהול</title>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header id="hdr" style="display:none">
+  <div class="logo">Impulse<span>Block</span></div>
+  <nav id="nav">
+    <a href="#dashboard" data-v="dashboard">לוח בקרה</a>
+    <a href="#clients" data-v="clients">לקוחות</a>
+    <a href="#requests" data-v="requests">בקשות פתיחה</a>
+    <a href="#team" data-v="team" id="navTeam" style="display:none">צוות</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="conn"><i class="dot" id="dot"></i><span id="connTxt"></span></div>
+  <button class="btn sm" data-a="logout">יציאה</button>
+</header>
+<main id="main"></main>
+<div id="modalRoot"></div>
+
+<script>
+const STEPS = {
+  android: [
+    ['backup','גיבוי וואטסאפ ותמונות','גיבוי לגוגל דרייב לפני איפוס. Device Owner דורש מכשיר מאופס.'],
+    ['reset','איפוס להגדרות יצרן','הגדרות ← מערכת ← איפוס. לוודא שהלקוח יודע את סיסמת חשבון הגוגל.'],
+    ['qr','רישום Android Enterprise (Device Owner)','במסך הפתיחה: 6 הקשות על המסך ← סריקת QR מלוח ה-MDM.'],
+    ['policy','החלת פרופיל "אנדרואיד נעול"','חסימת הסרת אפליקציות, איפוס יצרן, מצב מפתח, Safe Mode, הוספת משתמשים.'],
+    ['dns','נעילת Private DNS','החלת כתובת ה-DNS של הלקוח בפרופיל, ונעילת שינוי הגדרות רשת ו-VPN.'],
+    ['apps','רשימה לבנה של אפליקציות','וואטסאפ, וייז, אפליקציות בנק ועוד לפי בקשת הלקוח. שחזור גיבוי וואטסאפ.'],
+    ['test','בדיקת חסימה','ניסיון כניסה לאתר הימורים, בורסת קריפטו ואפליקציה חסומה. ניסיון למחוק אפליקציה ולשנות DNS.'],
+    ['handoff','מסירה ללקוח','שליחת קישור האפליקציה, הסבר על 48 השעות. מפעיל את ספירת הימים הנקיים.']
+  ],
+  ios: [
+    ['backup','גיבוי iCloud / מחשב','כניסה למצב Supervised מוחקת את המכשיר.'],
+    ['findmy','כיבוי Find My','נדרש לפני ההכנה. הלקוח מזין את סיסמת ה-Apple ID.'],
+    ['configurator','Apple Configurator ← Prepare','חיבור למק, Supervised + רישום ל-MDM, וארגון ה-ImpulseBlock.'],
+    ['restore','שחזור מגיבוי','במהלך Setup Assistant, אחרי הרישום.'],
+    ['policy','החלת פרופיל "אייפון נעול"','חסימת מחיקת אפליקציות, חסימת Erase All Content, חסימת שינוי פרופילים וחשבונות.'],
+    ['dns','DNS Settings payload נעול','DoH של הלקוח ב-MDM, עם חסימת הסרה. חסימת התקנת VPN.'],
+    ['apps','App Store ורשימה לבנה','חסימת App Store או אישור התקנה רק דרך הצוות.'],
+    ['test','בדיקת חסימה','גלישה לאתרי בדיקה ב-Safari ובתוך אפליקציות. ניסיון למחוק אפליקציה.'],
+    ['handoff','מסירה ללקוח','שליחת קישור האפליקציה, הסבר על 48 השעות. מפעיל את ספירת הימים הנקיים.']
+  ]
+};
+
+let me=null, S={clients:[],requests:[],categories:[],dryRun:false}, skew=0;
+let view='dashboard', modal=null, clientTab='protect', logCache={}, users=[];
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const now=()=>Date.now()+skew;
+const fmtDT=t=>new Date(t).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+function fmtLeft(ms){ if(ms<=0) return '00:00:00'; const s=Math.floor(ms/1000); return [Math.floor(s/3600),Math.floor(s%3600/60),s%60].map(v=>String(v).padStart(2,'0')).join(':'); }
+const daysSince=t=>t?Math.max(0,Math.floor((now()-t)/86400000)):0;
+const CATN=k=>(S.categories.find(c=>c.k===k)||{n:k}).n;
+const C=id=>S.clients.find(c=>c.id===id);
+function toast(m){ document.querySelectorAll('.toast').forEach(x=>x.remove()); const d=document.createElement('div'); d.className='toast'; d.textContent=m; document.body.appendChild(d); setTimeout(()=>d.remove(),3500); }
+
+async function api(path, opts={}){
+  const r=await fetch(path,{method:opts.method||'GET',headers:opts.body?{'Content-Type':'application/json'}:{},body:opts.body?JSON.stringify(opts.body):undefined,credentials:'same-origin'});
+  const j=await r.json().catch(()=>({}));
+  if(r.status===401 && path!=='/api/login'){ me=null; showLogin(); throw new Error('auth'); }
+  if(!r.ok) throw new Error(j.error||('שגיאה '+r.status));
+  return j;
+}
+async function act(fn,okMsg){ try{ await fn(); if(okMsg) toast(okMsg); }catch(e){ if(e.message!=='auth') toast(e.message); } await load(); }
+async function load(){
+  try{ const st=await api('/api/state'); S=st; skew=st.serverNow-Date.now(); setConn(true); }catch(e){ if(e.message!=='auth') setConn(false); return; }
+  render();
+}
+function setConn(ok){ $('#dot').className='dot '+(ok?(S.dryRun?'local':'ok'):''); $('#connTxt').textContent=!ok?'אין חיבור לשרת':S.dryRun?'Control D במצב ניסיון (DRY-RUN)':'מחובר ל-Control D'; }
+
+/* ===== Login ===== */
+function showLogin(){
+  $('#hdr').style.display='none'; modal=null; $('#modalRoot').innerHTML='';
+  $('#main').innerHTML=`<div class="card login"><div class="logo" style="margin-bottom:14px">Impulse<span>Block</span></div>
+  <form id="fLogin"><label class="f"><span>אימייל</span><input type="text" name="email" autocomplete="username" dir="ltr"></label>
+  <label class="f"><span>סיסמה</span><input type="password" name="password" autocomplete="current-password" dir="ltr" style="width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px"></label>
+  <button class="btn pri" style="width:100%">כניסה</button></form></div>`;
+}
+async function boot(){
+  try{ const r=await api('/api/me'); me=r.user; }catch(e){ return; }
+  $('#hdr').style.display='flex'; $('#navTeam').style.display=me.role==='admin'?'':'none';
+  route(); await load();
+}
+
+/* ===== Views ===== */
+function reqState(r){ if(r.status!=='pending') return r.status; return now()<r.unlockAt?'cooling':'ready'; }
+const pendingFor=(cid,cat)=>S.requests.find(r=>r.clientId===cid&&r.cat===cat&&r.status==='pending');
+function stepProg(c){ const st=STEPS[c.platform]||[]; return st.length?st.filter(s=>c.onboarding?.[s[0]]).length/st.length:1; }
+const stat=(n,l)=>`<div class="card stat"><div class="n">${n}</div><div class="l">${l}</div></div>`;
+
+function render(){
+  if(!me) return;
+  document.querySelectorAll('#nav a').forEach(a=>a.classList.toggle('on',a.dataset.v===view));
+  const dry=S.dryRun?'<div class="note">Control D במצב ניסיון: שינויים נרשמים אבל לא נשלחים. הגדר CONTROLD_API_TOKEN בשרת כדי להפעיל.</div>':'';
+  const dryM=S.mdm?.dryRun?'<div class="note">MDM במצב ניסיון: פעולות הנעילה נרשמות אבל לא נשלחות. הגדר MDM_API_TOKEN בשרת כדי להפעיל.</div>':'';
+  $('#main').innerHTML=dry+dryM+({dashboard:vDash,clients:vClients,requests:vRequests,team:vTeam}[view]||vDash)();
+  renderModal();
+}
+function vDash(){
+  const cl=S.clients, rq=S.requests;
+  const cooling=rq.filter(r=>reqState(r)==='cooling'), ready=rq.filter(r=>reqState(r)==='ready');
+  const failed=cl.reduce((a,c)=>a+Object.values(c.cats).filter(x=>x.sync==='failed').length,0);
+  const unmanaged=cl.filter(c=>c.mdmStatus==='unmanaged').length;
+  const avg=cl.length?Math.round(cl.reduce((a,c)=>a+daysSince(c.cleanSince),0)/cl.length):0;
+  return `<h1>לוח בקרה</h1><p class="sub">שלום ${esc(me.name)}</p>
+  <div class="grid stats">${stat(cl.length,'לקוחות פעילים')}${stat(cooling.length,'בקשות בצינון')}${stat(ready.length,'מוכנות להחלטה')}${stat(cl.filter(c=>stepProg(c)<1).length,'בתהליך הקמה')}${stat(avg,'ממוצע ימים נקיים')}${failed?stat(`<span style="color:var(--danger)">${failed}</span>`,'סנכרונים שנכשלו'):''}${unmanaged?stat(`<span style="color:var(--danger)">${unmanaged}</span>`,'מכשירים שנשרו מניהול'):''}</div>
+  ${unmanaged?`<div class="note" style="background:var(--danger-d);border-color:#6b2a2a;color:#fecaca">⚠ ${unmanaged} מכשירים נשרו מניהול ה-MDM — החסימה עליהם אינה מובטחת. בדוק אותם בכרטיס הלקוח.</div>`:''}
+  <div class="card"><div class="row between"><h2>בקשות פתוחות</h2><a class="btn sm" href="#requests">כל הבקשות</a></div>${reqTable([...ready,...cooling].sort((a,b)=>a.unlockAt-b.unlockAt))}</div>`;
+}
+function reqTable(list,showClient=true){
+  if(!list.length) return '<div class="empty">אין בקשות</div>';
+  return `<table><thead><tr>${showClient?'<th>לקוח</th>':''}<th>קטגוריה</th><th class="hide-m">נפתחה</th><th>מצב</th><th></th></tr></thead><tbody>${list.map(r=>{
+    const st=reqState(r), c=C(r.clientId)||{name:'(בארכיון)'}; let s='',a='';
+    if(st==='cooling'){ s=`<span class="pill y">בצינון</span> <span class="timer" data-until="${r.unlockAt}">${fmtLeft(r.unlockAt-now())}</span>`; a=`<button class="btn sm" disabled>🔒 נעול</button> <button class="btn sm" data-a="cancel" data-id="${r.id}">ביטול</button>`; }
+    else if(st==='ready'){ s=r.confirmedAt?`<span class="pill b">אושר שוב (${r.confirmedBy?.startsWith('client')?'באפליקציה':'טלפונית'})</span>`:'<span class="pill b">ממתין לאישור חוזר</span>';
+      a=(r.confirmedAt?`<button class="btn sm pri" data-a="exec" data-id="${r.id}">בצע פתיחה</button>`:`<button class="btn sm" data-a="confirm" data-id="${r.id}">הלקוח אישר בטלפון</button>`)+` <button class="btn sm" data-a="cancel" data-id="${r.id}">ביטול</button>`; }
+    else if(st==='executed') s='<span class="pill r">נפתח</span>'; else s='<span class="pill">בוטל — נשאר חסום</span>';
+    return `<tr>${showClient?`<td><a href="#clients" data-open="${r.clientId}" style="color:inherit">${esc(c.name)}</a></td>`:''}<td>${esc(CATN(r.cat))}${r.reason?`<div style="color:var(--muted);font-size:12px">${esc(r.reason)}</div>`:''}<div style="color:var(--muted);font-size:11px">${r.source==='client'?'מהאפליקציה':'ע״י הצוות'}</div></td><td class="hide-m">${fmtDT(r.createdAt)}</td><td>${s}</td><td style="text-align:left">${a}</td></tr>`;}).join('')}</tbody></table>`;
+}
+function vClients(){
+  return `<div class="row between"><div><h1>לקוחות</h1><p class="sub">לחץ על לקוח לניהול</p></div><button class="btn pri" data-a="newClient">+ לקוח חדש</button></div>
+  <div class="card">${!S.clients.length?'<div class="empty">עדיין אין לקוחות</div>':`<table><thead><tr><th>שם</th><th class="hide-m">מכשיר</th><th>חסימות</th><th class="hide-m">הקמה</th><th>ימים נקיים</th></tr></thead><tbody>
+  ${S.clients.map(c=>{ const p=stepProg(c), on=Object.values(c.cats).filter(x=>x.blocked).length, pend=S.requests.filter(r=>r.clientId===c.id&&r.status==='pending').length, bad=Object.values(c.cats).some(x=>x.sync==='failed');
+  return `<tr class="click" data-open="${c.id}"><td><b>${esc(c.name)}</b>${c.contact?`<div style="color:var(--muted);font-size:12px">מלווה: ${esc(c.contact)}</div>`:''}</td><td class="hide-m">${c.platform==='ios'?'iPhone':'Android'}</td>
+  <td><span class="pill g">${on}/${S.categories.length}</span>${pend?` <span class="pill y">${pend} בצינון</span>`:''}${bad?' <span class="pill r">סנכרון נכשל</span>':''}${c.mdmStatus==='unmanaged'?' <span class="pill r">נשר מ-MDM</span>':''}</td>
+  <td class="hide-m" style="min-width:110px"><div class="bar ${p<1?'y':''}"><i style="width:${Math.round(p*100)}%"></i></div></td><td><b>${c.cleanSince?daysSince(c.cleanSince):'—'}</b></td></tr>`;}).join('')}</tbody></table>`}</div>`;
+}
+function vRequests(){
+  const open=S.requests.filter(r=>r.status==='pending'), closed=S.requests.filter(r=>r.status!=='pending');
+  return `<h1>בקשות פתיחה</h1><p class="sub">הנעילה נאכפת בשרת ובמסד הנתונים. לאף אחד בצוות, כולל מנהל, אין דרך לקצר אותה.</p>
+  <div class="card" style="margin-bottom:14px"><h2>פתוחות</h2>${reqTable(open)}</div><div class="card"><h2>היסטוריה</h2>${reqTable(closed)}</div>`;
+}
+function vTeam(){
+  if(me.role!=='admin') return '';
+  if(!users.length) api('/api/admin/users').then(u=>{users=u;render();}).catch(()=>{});
+  return `<div class="row between"><h1>צוות</h1><div class="row"><button class="btn" data-a="verifyAudit">בדיקת שלמות יומן</button><button class="btn" data-a="reconcile">סנכרון מלא ל-Control D</button><button class="btn" data-a="pollCompliance">בדיקת ציות מכשירים</button><button class="btn pri" data-a="newUser">+ נציג</button></div></div>
+  <div class="card" style="margin-top:14px"><table><thead><tr><th>שם</th><th>אימייל</th><th>תפקיד</th><th></th></tr></thead><tbody>
+  ${users.map(u=>`<tr><td>${esc(u.name)}</td><td class="mono">${esc(u.email)}</td><td>${u.role==='admin'?'מנהל':'נציג'}</td><td style="text-align:left">${u.id===me.id?'':`<button class="btn sm" data-a="${u.active?'disableUser':'enableUser'}" data-id="${u.id}">${u.active?'השבת':'הפעל'}</button>`}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+/* ===== Modals ===== */
+function renderModal(){
+  const root=$('#modalRoot');
+  if(!modal){ root.innerHTML=''; return; }
+  if(modal.type!=='client' && modal._drawn) return;
+  if(modal.type==='client' && document.activeElement && root.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.type!=='checkbox') return;
+  const sc=root.querySelector('.overlay')?.scrollTop||0;
+  const html={newClient:mNewClient,client:mClient,request:mRequest,confirm:mConfirm,newUser:mNewUser}[modal.type]();
+  root.innerHTML=`<div class="overlay">${html}</div>`; root.querySelector('.overlay').scrollTop=sc; modal._drawn=true;
+}
+function openModal(m){ modal=m; $('#modalRoot').innerHTML=''; renderModal(); }
+function closeModal(){ modal=null; renderModal(); }
+
+function mNewClient(){
+  return `<div class="modal"><h2>לקוח חדש</h2><form id="fNew"><div class="two">
+  <label class="f"><span>שם הלקוח</span><input type="text" name="name" required></label>
+  <label class="f"><span>טלפון / וואטסאפ</span><input type="tel" name="phone" dir="ltr"></label>
+  <label class="f"><span>מכשיר</span><select name="platform"><option value="android">Android (Device Owner)</option><option value="ios">iPhone (Supervised)</option></select></label>
+  <label class="f"><span>גורם מלווה — לא חובה</span><input type="text" name="contact"></label>
+  <label class="f"><span>ספק MDM</span><select name="mdm"><option>Hexnode</option><option>Scalefusion</option><option>Miradore</option><option>אחר</option></select></label>
+  <label class="f"><span>מזהה פרופיל Control D</span><input type="text" name="dnsProfileId" class="mono" placeholder="אפשר גם אחר כך"></label></div>
+  <div style="margin:6px 0 8px;color:var(--muted);font-size:13px">טריגרים לחסימה</div>
+  <div class="cats">${S.categories.map(c=>`<label class="cat"><span>${esc(c.n)}</span><input type="checkbox" name="cat_${c.k}" ${['gambling','trading'].includes(c.k)?'checked':''} style="width:18px;height:18px;accent-color:var(--accent)"></label>`).join('')}</div>
+  <label class="f" style="margin-top:12px"><span>הערות משיחת ההתאמה</span><textarea name="notes"></textarea></label>
+  <div class="row"><button class="btn pri" type="submit">שמור לקוח</button><button class="btn" type="button" data-close="1">ביטול</button></div></form></div>`;
+}
+function mClient(){
+  const c=C(modal.id); if(!c) return `<div class="modal small"><p>הלקוח לא נמצא.</p><button class="btn" data-close="1">סגור</button></div>`;
+  const reqs=S.requests.filter(r=>r.clientId===c.id); let body='';
+  if(clientTab==='protect'){
+    body=`<div class="info" style="margin-bottom:12px">הוספת חסימה נכנסת לתוקף מיד. הסרה פותחת בקשה עם צינון של 48 שעות.</div>
+    <div class="cats">${S.categories.map(x=>{ const st=c.cats[x.k]||{}, on=st.blocked, p=pendingFor(c.id,x.k);
+      const sync=st.sync==='failed'?`<span class="syncp" style="color:var(--danger)" title="${esc(st.syncError)}">⚠ סנכרון נכשל</span>`:st.sync==='manual'?`<span class="syncp" style="color:var(--warn)" title="${esc(st.syncError)}">ידני ב-MDM</span>`:st.sync==='pending'?'<span class="syncp" style="color:var(--muted)">ממתין</span>':'';
+      return `<div class="cat ${on?'on':''}"><div><div>${esc(x.n)}</div><div style="font-size:12px;color:${p?'var(--warn)':on?'var(--accent)':'var(--muted)'}">${p?`בצינון · <span class="timer" data-until="${p.unlockAt}">${fmtLeft(p.unlockAt-now())}</span>`:on?'חסום':'פתוח'}${sync}</div></div>
+      <button class="sw ${p?'pend':on?'on':''}" data-a="${on?'reqOff':'blockOn'}" data-cat="${x.k}"></button></div>`;}).join('')}</div>
+    <div class="row" style="margin-top:10px"><button class="btn sm" data-a="syncClient">סנכרן מחדש ל-Control D</button></div>
+    <h2 style="margin-top:20px">בקשות</h2>${reqTable(reqs,false)}`;
+  } else if(clientTab==='onboard'){
+    const st=STEPS[c.platform]||[], p=stepProg(c);
+    body=`<div class="row between" style="margin-bottom:8px"><span>${c.platform==='ios'?'iPhone — Supervised + MDM':'Android — Android Enterprise (Device Owner)'}</span><b>${Math.round(p*100)}%</b></div>
+    <div class="bar ${p<1?'y':''}" style="margin-bottom:12px"><i style="width:${p*100}%"></i></div>
+    <ul class="steps">${st.map(([k,t,d],i)=>`<li class="${c.onboarding?.[k]?'done':''}"><input type="checkbox" data-step="${k}" ${c.onboarding?.[k]?'checked':''}><div><div class="t"><b>${i+1}.</b> ${t}</div><div class="d">${d}</div></div></li>`).join('')}</ul>`;
+  } else if(clientTab==='tech'){
+    const link=location.origin+'/c/'+c.clientToken;
+    const doh=c.dnsResolverId?`https://dns.controld.com/${c.dnsResolverId}`:'', dot=c.dnsResolverId?`${c.dnsResolverId}.dns.controld.com`:'';
+    const mst=c.mdmStatus==='managed'?['g','מנוהל — נעילה פעילה']:c.mdmStatus==='unmanaged'?['r','נשר מהניהול — החסימה אינה מובטחת']:['','סטטוס לא ידוע'];
+    const seen=c.mdmLastSeen?`נראה לאחרונה ${fmtDT(c.mdmLastSeen)}`:'', chk=c.mdmCheckedAt?`נבדק ${fmtDT(c.mdmCheckedAt)}`:'טרם נבדק';
+    body=`<div class="card" style="margin-bottom:12px"><div style="font-size:13px;color:var(--muted)">קישור לאפליקציית הלקוח (לשלוח בוואטסאפ, להוסיף למסך הבית)</div>
+      <div class="row between"><span class="mono" style="word-break:break-all">${esc(link)}</span><button type="button" class="btn sm" data-copy="${esc(link)}">העתק</button></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="row between"><div><b>נעילת מכשיר (MDM)</b> <span class="pill ${mst[0]}">${mst[1]}</span></div>
+      <button type="button" class="btn sm" data-a="applyLockdown">החל פרופיל נעילה</button></div>
+      <div style="color:var(--muted);font-size:12px;margin-top:6px">${seen?seen+' · ':''}${chk}${c.mdmError?` · <span style="color:var(--danger)">${esc(c.mdmError)}</span>`:''}</div>
+      <div style="color:var(--muted);font-size:12px">פרופיל הנעילה חוסם הסרת אפליקציות, איפוס יצרן, ושינוי DNS/VPN. מוחל פעם אחת בהקמה.</div></div>
+    <form id="fTech"><div class="two">
+      <label class="f"><span>ספק MDM</span><input type="text" name="mdm" value="${esc(c.mdm)}"></label>
+      <label class="f"><span>מזהה מכשיר ב-Scalefusion</span><input type="text" name="mdmDeviceId" value="${esc(c.mdmDeviceId)}" class="mono"></label>
+      <label class="f"><span>מזהה פרופיל נעילה (Scalefusion Profile ID)</span><input type="text" name="mdmProfileId" value="${esc(c.mdmProfileId)}" class="mono"></label>
+      <label class="f"><span>מזהה פרופיל Control D (Profile PK)</span><input type="text" name="dnsProfileId" value="${esc(c.dnsProfileId)}" class="mono"></label>
+      <label class="f"><span>מזהה Resolver (של המכשיר)</span><input type="text" name="dnsResolverId" value="${esc(c.dnsResolverId)}" class="mono"></label>
+      <label class="f"><span>טלפון</span><input type="tel" name="phone" value="${esc(c.phone)}" dir="ltr"></label>
+      <label class="f"><span>גורם מלווה</span><input type="text" name="contact" value="${esc(c.contact)}"></label></div>
+    <label class="f"><span>הערות</span><textarea name="notes">${esc(c.notes)}</textarea></label>
+    ${doh?`<div class="card" style="margin-bottom:12px"><div style="font-size:13px;color:var(--muted)">להטמעה בפרופיל ה-MDM</div>
+      <div class="row between"><span>DoH (iOS)</span><span class="mono">${esc(doh)}</span><button type="button" class="btn sm" data-copy="${esc(doh)}">העתק</button></div>
+      <div class="row between"><span>Private DNS (Android)</span><span class="mono">${esc(dot)}</span><button type="button" class="btn sm" data-copy="${esc(dot)}">העתק</button></div></div>`:''}
+    <div class="row"><button class="btn pri" type="submit">שמור</button><button type="button" class="btn danger" data-a="relapse">איפוס ספירת ימים נקיים</button></div></form>`;
+  } else {
+    const L=logCache[c.id];
+    if(!L) api(`/api/clients/${c.id}/log`).then(l=>{logCache[c.id]=l; modal._drawn=false; renderModal();}).catch(()=>{});
+    const AN={client_created:'לקוח נוצר',client_updated:'עדכון פרטים',clean_reset:'איפוס ספירה',blocked:'חסימה הופעלה',request_created:'בקשת פתיחה',request_confirmed:'אישור חוזר',request_executed:'פתיחה בוצעה',request_cancelled:'בקשה בוטלה'};
+    body=`<div class="log">${!L?'טוען…':L.map(l=>`<div><time>${fmtDT(l.ts)}</time><b>${AN[l.action]||l.action}</b> ${esc(l.detail)} <span style="color:var(--muted)">· ${esc(l.actor)}</span></div>`).join('')||'<div class="empty">אין רשומות</div>'}</div>`;
+  }
+  return `<div class="modal"><div class="row between"><div><h2 style="margin:0">${esc(c.name)}</h2><div style="color:var(--muted);font-size:13px">${c.platform==='ios'?'iPhone':'Android'} · ${c.cleanSince?daysSince(c.cleanSince)+' ימים נקיים':'עוד לא נמסר'}</div></div><button class="btn sm" data-close="1">סגור ✕</button></div>
+  <div class="tabs">${[['protect','חסימות'],['onboard','הקמת מכשיר'],['tech','פרטים וקישור'],['log','יומן']].map(([k,n])=>`<button data-tab="${k}" class="${clientTab===k?'on':''}">${n}</button>`).join('')}</div>${body}</div>`;
+}
+function mRequest(){
+  const c=C(modal.cid);
+  return `<div class="modal small"><h2>בקשת פתיחה — ${esc(CATN(modal.cat))}</h2><p style="color:var(--muted)">${esc(c.name)}</p>
+  <form id="fReq"><label class="f"><span>סיבה</span><textarea name="reason"></textarea></label>
+  <div class="note">הבקשה תינעל ל-48 שעות. אחרי זה נדרש אישור חוזר מהלקוח לפני ביצוע.</div>
+  <div class="row"><button class="btn pri" type="submit">פתח בקשה</button><button class="btn" type="button" data-close="1">ביטול</button></div></form></div>`;
+}
+function mConfirm(){ return `<div class="modal small"><h2>${modal.title}</h2><p style="color:var(--muted)">${modal.text}</p><div class="row"><button class="btn danger" data-a="confirmYes">${modal.yes}</button><button class="btn" data-close="1">ביטול</button></div></div>`; }
+function mNewUser(){ return `<div class="modal small"><h2>נציג חדש</h2><form id="fUser">
+  <label class="f"><span>שם</span><input type="text" name="name" required></label>
+  <label class="f"><span>אימייל</span><input type="text" name="email" dir="ltr" required></label>
+  <label class="f"><span>סיסמה זמנית (10+ תווים)</span><input type="text" name="password" dir="ltr" required></label>
+  <label class="f"><span>תפקיד</span><select name="role"><option value="agent">נציג</option><option value="admin">מנהל</option></select></label>
+  <div class="row"><button class="btn pri">צור</button><button class="btn" type="button" data-close="1">ביטול</button></div></form></div>`; }
+
+/* ===== Events ===== */
+document.addEventListener('click', async e=>{
+  const t=e.target;
+  if(t.classList?.contains('overlay')||t.closest('button[data-close]')){ closeModal(); return; }
+  const op=t.closest('[data-open]'); if(op){ e.preventDefault(); clientTab='protect'; if(view!=='clients') location.hash='clients'; openModal({type:'client',id:op.dataset.open}); return; }
+  const tab=t.closest('[data-tab]'); if(tab){ clientTab=tab.dataset.tab; if(tab.dataset.tab==='log') delete logCache[modal.id]; modal._drawn=false; renderModal(); return; }
+  const cp=t.closest('[data-copy]'); if(cp){ try{ await navigator.clipboard.writeText(cp.dataset.copy); toast('הועתק'); }catch(_){ toast('העתקה לא זמינה'); } return; }
+  const b=t.closest('[data-a]'); if(!b) return; const a=b.dataset.a, id=b.dataset.id;
+  if(a==='logout'){ await fetch('/api/logout',{method:'POST'}); me=null; showLogin(); return; }
+  if(a==='newClient') return openModal({type:'newClient'});
+  if(a==='newUser') return openModal({type:'newUser'});
+  if(a==='cancel') return act(()=>api(`/api/requests/${id}/cancel`,{method:'POST'}),'בוטל. החסימה נשארת.');
+  if(a==='confirm') return act(()=>api(`/api/requests/${id}/confirm`,{method:'POST'}),'האישור נרשם');
+  if(a==='exec') return openModal({type:'confirm',title:'ביצוע פתיחה',text:'החסימה תוסר ב-Control D. הפעולה נרשמת ביומן.',yes:'בצע',fn:()=>act(()=>api(`/api/requests/${id}/execute`,{method:'POST'}),'בוצע')});
+  if(a==='blockOn') return act(()=>api(`/api/clients/${modal.id}/block`,{method:'POST',body:{cat:b.dataset.cat}}),'נחסם מיד');
+  if(a==='reqOff'){ if(pendingFor(modal.id,b.dataset.cat)) return toast('כבר בצינון'); return openModal({type:'request',cid:modal.id,cat:b.dataset.cat}); }
+  if(a==='syncClient') return act(()=>api(`/api/clients/${modal.id}/sync`,{method:'POST'}),'סונכרן');
+  if(a==='applyLockdown'){ const id=modal.id; return act(()=>api(`/api/clients/${id}/apply-lockdown`,{method:'POST'}).then(()=>{clientTab='tech';}),'פרופיל הנעילה הוחל'); }
+  if(a==='relapse'){ const cid=modal.id; return openModal({type:'confirm',title:'איפוס ספירה',text:'ספירת הימים הנקיים תתחיל מהיום.',yes:'אפס',back:cid,fn:()=>act(()=>api(`/api/clients/${cid}/reset-clean`,{method:'POST'}))}); }
+  if(a==='confirmYes'){ const m=modal; closeModal(); await m.fn(); if(m.back){ clientTab='tech'; openModal({type:'client',id:m.back}); } return; }
+  if(a==='verifyAudit') return api('/api/admin/audit/verify').then(r=>toast(r.ok?`היומן תקין (${r.checked} רשומות)`:`היומן שונה! שבר ברשומה ${r.brokenAt}`)).catch(e=>toast(e.message));
+  if(a==='reconcile') return api('/api/admin/reconcile',{method:'POST'}).then(r=>toast(`סונכרנו ${r.synced} הגדרות`)).then(load).catch(e=>toast(e.message));
+  if(a==='pollCompliance') return api('/api/admin/poll-compliance',{method:'POST'}).then(r=>toast(`נבדקו ${r.checked} מכשירים`)).then(load).catch(e=>toast(e.message));
+  if(a==='disableUser'||a==='enableUser') return api(`/api/admin/users/${id}/${a==='disableUser'?'disable':'enable'}`,{method:'POST'}).then(()=>{users=[];render();}).catch(e=>toast(e.message));
+});
+document.addEventListener('change', e=>{
+  const t=e.target;
+  if(t.dataset.step && modal?.type==='client') act(()=>api(`/api/clients/${modal.id}`,{method:'PATCH',body:{onboarding:{[t.dataset.step]:t.checked}}}));
+});
+document.addEventListener('submit', async e=>{
+  e.preventDefault(); const f=e.target, fd=new FormData(f), o=Object.fromEntries(fd);
+  if(f.id==='fLogin'){ try{ const r=await api('/api/login',{method:'POST',body:{email:o.email,password:o.password}}); me=r.user; boot(); }catch(err){ toast(err.message); } return; }
+  if(f.id==='fNew'){ const cats={}; S.categories.forEach(c=>cats[c.k]=!!fd.get('cat_'+c.k));
+    try{ const c=await api('/api/clients',{method:'POST',body:{...o,cats}}); await load(); clientTab='onboard'; openModal({type:'client',id:c.id}); toast('נשמר. המשך להקמת המכשיר.'); }catch(err){ toast(err.message); } return; }
+  if(f.id==='fTech'){ const id=modal.id; await act(()=>api(`/api/clients/${id}`,{method:'PATCH',body:o}),'נשמר'); document.activeElement?.blur(); modal._drawn=false; renderModal(); return; }
+  if(f.id==='fReq'){ const m=modal; await act(()=>api('/api/requests',{method:'POST',body:{clientId:m.cid,cat:m.cat,reason:o.reason}}),'הבקשה נפתחה. הצינון התחיל.'); openModal({type:'client',id:m.cid}); return; }
+  if(f.id==='fUser'){ try{ await api('/api/admin/users',{method:'POST',body:o}); users=[]; closeModal(); render(); toast('נוצר'); }catch(err){ toast(err.message); } }
+});
+
+setInterval(()=>{ let flip=false; document.querySelectorAll('.timer[data-until]').forEach(el=>{ const l=+el.dataset.until-now(); el.textContent=fmtLeft(l); if(l<=0) flip=true; }); if(flip) load(); },1000);
+setInterval(()=>{ if(me && !document.hidden) load(); },15000);
+function route(){ const h=location.hash.slice(1); view=['dashboard','clients','requests','team'].includes(h)?h:'dashboard'; if(modal&&modal.type!=='client') closeModal(); render(); }
+window.addEventListener('hashchange',route);
+showLogin(); boot();
+</script>
+</body>
+</html>
